@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
@@ -9,16 +11,15 @@ import org.kde.plasma.plasma5support as Plasma5Support
 PlasmoidItem {
     id: root
 
-    readonly property string helper: "/usr/local/bin/walker-vpn"
+    readonly property string api: "tunwisp api 1 "
+    property string actionError: ""
+    property bool actionPending: false
     property string connectionStatus: "Checking status"
     property var locations: []
     property string catalogError: ""
     property string killSwitchStatus: "Checking"
     property string killSwitchError: ""
     property bool killSwitchPending: false
-    property string bootReconnectStatus: "Checking"
-    property string bootReconnectError: ""
-    property bool bootReconnectPending: false
     property bool appsVisible: false
     property bool appsPending: false
     property var applications: []
@@ -29,30 +30,52 @@ PlasmoidItem {
     property string appCatalogKey: ""
     property string appsError: ""
     readonly property bool disconnected: connectionStatus === "Disconnected"
-    readonly property bool busy: connectionStatus.startsWith("Connecting")
+    readonly property bool busy: actionPending || connectionStatus.startsWith("Connecting")
         || connectionStatus.startsWith("Checking")
 
-    toolTipMainText: "PIA WireGuard"
+    toolTipMainText: "Tunwisp for KDE"
     toolTipSubText: connectionStatus
     preferredRepresentation: compactRepresentation
     Layout.minimumWidth: Plasmoid.formFactor === PlasmaCore.Types.Horizontal ? 48 : -1
     Layout.preferredWidth: Layout.minimumWidth
     onExpandedChanged: () => {
         if (root.expanded)
-            catalogSource.connectSource(helper + " locations-json")
+            catalogSource.connectSource(api + "locations")
         else
             root.appsVisible = false
     }
 
-    function run(action) {
-        launcher.connectSource(helper + " " + action)
+    function reply(data) {
+        const response = JSON.parse(data.stdout)
+        if (response.ok && Number(data["exit code"]) === 0)
+            return response.data
+        const error = response.error
+        if (error && error.message)
+            throw new Error(error.message + (error.id ? " (incident " + error.id + ")" : ""))
+        throw new Error("Tunwisp API is unavailable.")
+    }
+
+    function message(error, fallback) {
+        return error instanceof SyntaxError ? fallback : error.message
+    }
+
+    function run(command) {
+        if (actionPending)
+            return
+        actionError = ""
+        actionPending = true
+        launcher.connectSource(command)
+    }
+
+    function editCredentials() {
+        const script = Qt.resolvedUrl("../code/login").toString()
+        const path = decodeURIComponent(script.replace(/^file:\/\//, ""))
+        run("bash '" + path.replace(/'/g, "'\\''") + "'")
     }
 
     function switchTo(region) {
-        if (/^[a-zA-Z0-9_-]{1,64}$/.test(region)) {
-            run("system-connect --region " + region)
-            expanded = false
-        }
+        if (/^[a-zA-Z0-9_-]{1,64}$/.test(region))
+            run(api + "connect " + region)
     }
 
     function appsRequest(command) {
@@ -60,11 +83,11 @@ PlasmoidItem {
             return
         appsError = ""
         appsPending = true
-        appsSource.connectSource(helper + " " + command)
+        appsSource.connectSource(api + command)
     }
 
     function isAppId(id) {
-        return /^[a-zA-Z0-9_.][a-zA-Z0-9_.-]{0,199}$/.test(id)
+        return /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,199}\.desktop$/.test(id)
     }
 
     Plasma5Support.DataSource {
@@ -73,11 +96,9 @@ PlasmoidItem {
         onNewData: (sourceName, data) => {
             appsSource.disconnectSource(sourceName)
             try {
-                if (Number(data["exit code"]) !== 0)
-                    throw new Error()
-                const response = JSON.parse(data.stdout)
-                if (Array.isArray(response.apps)) {
-                    const catalog = response.apps.map(app => ({
+                const response = root.reply(data)
+                if (Array.isArray(response)) {
+                    const catalog = response.map(app => ({
                         id: app.id, name: app.name, icon: app.icon
                     }))
                     const key = JSON.stringify(catalog)
@@ -88,18 +109,21 @@ PlasmoidItem {
                     const requirements = {}
                     const exclusions = {}
                     const regions = {}
-                    for (const app of response.apps) {
-                        requirements[app.id] = app.required
-                        exclusions[app.id] = app.excluded
+                    for (const app of response) {
+                        requirements[app.id] = app.mode === "vpn"
+                        exclusions[app.id] = app.mode === "direct"
                         regions[app.id] = app.region || "host"
                     }
                     root.requiredApps = requirements
                     root.excludedApps = exclusions
                     root.appRegions = regions
+                } else {
+                    root.appsPending = false
+                    root.appsRequest("app-list")
+                    return
                 }
-                root.appsError = response.error || ""
             } catch (error) {
-                root.appsError = "Could not update app routing."
+                root.appsError = root.message(error, "Could not update app routing.")
             }
             root.appsPending = false
         }
@@ -110,15 +134,12 @@ PlasmoidItem {
         engine: "executable"
         onNewData: (sourceName, data) => {
             catalogSource.disconnectSource(sourceName)
-            if (Number(data["exit code"]) === 0) {
-                try {
-                    root.locations = JSON.parse(data.stdout)
-                    root.catalogError = ""
-                } catch (error) {
-                    root.catalogError = "Location catalog could not be read."
-                }
-            } else {
-                root.catalogError = "Location catalog is unavailable."
+            try {
+                root.locations = [{id: "optimal", name: "Optimal", country: "Lowest latency"}]
+                    .concat(root.reply(data))
+                root.catalogError = ""
+            } catch (error) {
+                root.catalogError = root.message(error, "Location catalog is unavailable.")
             }
         }
     }
@@ -126,20 +147,19 @@ PlasmoidItem {
     Plasma5Support.DataSource {
         id: statusSource
         engine: "executable"
-        connectedSources: [root.helper + " panel-status"]
+        connectedSources: [root.api + "status"]
         interval: 2500
         onNewData: (sourceName, data) => {
             try {
-                if (Number(data["exit code"]) !== 0)
-                    throw new Error()
-                const status = JSON.parse(data.stdout)
-                root.connectionStatus = status.connection
-                root.killSwitchStatus = status.killSwitch
-                root.bootReconnectStatus = status.bootReconnect || "Unavailable"
+                const status = root.reply(data)
+                const labels = {disconnected: "Disconnected", connected: "Connected",
+                    connecting: "Connecting", reconnecting: "Reconnecting"}
+                const label = labels[status.connection] || "Status unavailable"
+                root.connectionStatus = label + (status.region ? " · " + status.region : "")
+                root.killSwitchStatus = {on: "On", off: "Off", degraded: "Degraded"}[status.kill] || "Unavailable"
             } catch (error) {
                 root.connectionStatus = "Status unavailable"
                 root.killSwitchStatus = "Unavailable"
-                root.bootReconnectStatus = "Unavailable"
             }
         }
     }
@@ -147,7 +167,15 @@ PlasmoidItem {
     Plasma5Support.DataSource {
         id: launcher
         engine: "executable"
-        onNewData: (sourceName, data) => launcher.disconnectSource(sourceName)
+        onNewData: (sourceName, data) => {
+            launcher.disconnectSource(sourceName)
+            try {
+                root.reply(data)
+            } catch (error) {
+                root.actionError = root.message(error, "Tunwisp action failed.")
+            }
+            root.actionPending = false
+        }
     }
 
     Plasma5Support.DataSource {
@@ -155,24 +183,13 @@ PlasmoidItem {
         engine: "executable"
         onNewData: (sourceName, data) => {
             killSwitchCommand.disconnectSource(sourceName)
-            if (Number(data["exit code"]) === 0)
-                root.killSwitchStatus = sourceName.endsWith(" on") ? "On" : "Off"
-            else
-                root.killSwitchError = "Could not change the system kill switch."
+            try {
+                const status = root.reply(data)
+                root.killSwitchStatus = status.kill === "on" ? "On" : "Off"
+            } catch (error) {
+                root.killSwitchError = root.message(error, "Could not change the kill switch.")
+            }
             root.killSwitchPending = false
-        }
-    }
-
-    Plasma5Support.DataSource {
-        id: bootReconnectCommand
-        engine: "executable"
-        onNewData: (sourceName, data) => {
-            bootReconnectCommand.disconnectSource(sourceName)
-            if (Number(data["exit code"]) === 0)
-                root.bootReconnectStatus = sourceName.endsWith(" on") ? "On" : "Off"
-            else
-                root.bootReconnectError = "Could not change reconnect on reboot."
-            root.bootReconnectPending = false
         }
     }
 
@@ -182,21 +199,24 @@ PlasmoidItem {
         text: "PIA"
         font.bold: !root.disconnected
         checkable: false
-        Accessible.name: "PIA WireGuard"
+        Accessible.name: "Tunwisp for KDE"
         Accessible.description: root.connectionStatus
         onClicked: root.expanded = !root.expanded
     }
 
     fullRepresentation: Loader {
+        id: representation
+        readonly property Item content: item as Item
+        readonly property AppList appPage: item as AppList
         Layout.minimumWidth: Kirigami.Units.gridUnit * 18
         Layout.preferredWidth: Kirigami.Units.gridUnit * 21
-        Layout.minimumHeight: Kirigami.Units.gridUnit * 24
-        Layout.preferredHeight: Kirigami.Units.gridUnit * 26
-        Layout.maximumHeight: Kirigami.Units.gridUnit * 36
+        Layout.minimumHeight: content ? Math.min(content.implicitHeight, Kirigami.Units.gridUnit * 18) : 0
+        Layout.preferredHeight: Layout.minimumHeight
+        Layout.maximumHeight: Layout.minimumHeight
         sourceComponent: root.appsVisible ? appView : locationView
         onLoaded: {
-            if (root.appsVisible)
-                Qt.callLater(item.focusSearch)
+            if (representation.appPage)
+                Qt.callLater(representation.appPage.focusSearch)
         }
     }
 
@@ -215,15 +235,20 @@ PlasmoidItem {
 
             PlasmaComponents.Switch {
                 Layout.fillWidth: true
-                text: root.killSwitchStatus === "Degraded" ? "System kill switch needs attention" : root.killSwitchStatus === "Unavailable"
-                    ? "System kill switch unavailable" : "System kill switch"
-                checked: root.killSwitchStatus === "On" || root.killSwitchStatus === "Degraded"
+                id: killToggle
+                text: root.killSwitchStatus === "Unavailable" ? "System kill switch unavailable"
+                    : root.killSwitchStatus === "Degraded" ? "System kill switch needs attention"
+                    : "System kill switch"
+                readonly property bool armed: root.killSwitchStatus === "On" || root.killSwitchStatus === "Degraded"
+                checked: armed
                 enabled: !root.killSwitchPending
-                    && (root.killSwitchStatus === "On" || root.killSwitchStatus === "Off" || root.killSwitchStatus === "Degraded")
+                    && (armed || root.killSwitchStatus === "Off")
                 onToggled: {
+                    const action = checked ? "kill-on" : "kill-off"
+                    checked = Qt.binding(() => killToggle.armed)
                     root.killSwitchError = ""
                     root.killSwitchPending = true
-                    killSwitchCommand.connectSource(root.helper + " kill-switch-set " + (checked ? "on" : "off"))
+                    killSwitchCommand.connectSource(root.api + action)
                 }
             }
 
@@ -234,24 +259,10 @@ PlasmoidItem {
                 wrapMode: Text.Wrap
             }
 
-            PlasmaComponents.Switch {
-                Layout.fillWidth: true
-                text: "Reconnect on reboot"
-                checked: root.bootReconnectStatus === "On"
-                enabled: !root.bootReconnectPending
-                    && (root.bootReconnectStatus === "On" || root.bootReconnectStatus === "Off")
-                onToggled: {
-                    root.bootReconnectError = ""
-                    root.bootReconnectPending = true
-                    bootReconnectCommand.connectSource(root.helper + " boot-reconnect-set "
-                        + (checked ? "on" : "off"))
-                }
-            }
-
             PlasmaComponents.Label {
                 Layout.fillWidth: true
-                visible: root.bootReconnectError.length > 0
-                text: root.bootReconnectError
+                visible: root.actionError.length > 0
+                text: root.actionError
                 wrapMode: Text.Wrap
             }
 
@@ -272,8 +283,9 @@ PlasmoidItem {
             ListView {
                 id: regionList
                 Layout.fillWidth: true
-                Layout.minimumHeight: Kirigami.Units.gridUnit * 9
-                Layout.fillHeight: true
+                Layout.minimumHeight: Kirigami.Units.gridUnit * 8
+                Layout.preferredHeight: Kirigami.Units.gridUnit * 8
+                Layout.maximumHeight: Kirigami.Units.gridUnit * 8
                 enabled: !root.busy
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
@@ -295,27 +307,21 @@ PlasmoidItem {
                     text: "App routing…"
                     onClicked: {
                         root.appsVisible = true
-                        root.appsRequest("app-list-json")
+                        root.appsRequest("app-list")
                     }
                 }
                 PlasmaComponents.Button {
                     Layout.fillWidth: true
                     text: "Disconnect"
-                    enabled: (!root.disconnected || root.killSwitchStatus === "On") && !root.busy
+                    enabled: (!root.disconnected || root.killSwitchStatus === "On" || root.killSwitchStatus === "Degraded") && !root.busy
                         && root.connectionStatus !== "Status unavailable"
-                    onClicked: {
-                        root.run("system-disconnect")
-                        root.expanded = false
-                    }
+                    onClicked: root.run(root.api + "disconnect")
                 }
                 PlasmaComponents.Button {
                     Layout.fillWidth: true
                     text: "PIA Credentials…"
                     enabled: !root.busy
-                    onClicked: {
-                        root.run("credentials")
-                        root.expanded = false
-                    }
+                    onClicked: root.editCredentials()
                 }
             }
         }
@@ -338,12 +344,12 @@ PlasmoidItem {
             }
             onRegionRequested: (appId, region) => {
                 if (root.isAppId(appId) && /^[a-zA-Z0-9_-]{1,64}$/.test(region))
-                    root.appsRequest("app-set-json " + appId + " on --mode vpn " + region)
+                    root.appsRequest("app-set " + appId + " vpn " + region)
             }
             onToggleRequested: (appId, required) => {
                 if (root.isAppId(appId))
-                    root.appsRequest("app-set-json " + appId + (required ? " on" : " off")
-                        + (root.exclusionsVisible ? " --mode direct" : " --mode vpn " + (root.appRegions[appId] || "host")))
+                    root.appsRequest("app-set " + appId + " "
+                        + (required ? (root.exclusionsVisible ? "direct" : "vpn") : "default"))
             }
         }
     }

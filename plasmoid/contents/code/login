@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cancel() { printf '%s\n' '{"ok":true,"data":null}'; }
+username=$(kdialog --title 'PIA VPN login' --inputbox 'Enter your PIA VPN username (p followed by digits).') ||
+    { cancel; exit 0; }
+password=$(kdialog --title 'PIA VPN login' --password 'Enter your PIA VPN password.') ||
+    { cancel; exit 0; }
+printf '%s\n%s\n' "$username" "$password" |
+    jq -ncR 'input as $username | input as $password | {$username,$password}' |
+    tunwisp api 1 login

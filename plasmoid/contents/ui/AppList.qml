@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
@@ -97,27 +99,31 @@ ColumnLayout {
                 anchors.rightMargin: Kirigami.Units.largeSpacing
 
                 RowLayout {
-                Layout.fillWidth: true
-                PlasmaComponents.Switch {
-                    checked: row.isProtected
-                    enabled: !page.pending
-                    Accessible.name: (page.excludedMode ? "Exclude from VPN: " : "Require VPN: ")
-                        + row.modelData.name
-                    onToggled: page.toggleRequested(row.modelData.id, checked)
-                }
-
-                Kirigami.Icon {
-                    source: row.modelData.icon
-                    Layout.preferredHeight: Kirigami.Units.iconSizes.small
-                    Layout.preferredWidth: Kirigami.Units.iconSizes.small
-                }
-
-                PlasmaComponents.Label {
-                    text: row.modelData.name
-                    elide: Text.ElideRight
                     Layout.fillWidth: true
-                }
+                    PlasmaComponents.Switch {
+                        id: routeToggle
+                        checked: row.isProtected
+                        enabled: !page.pending
+                        Accessible.name: (page.excludedMode ? "Exclude from VPN: " : "Require VPN: ")
+                            + row.modelData.name
+                        onToggled: {
+                            const required = checked
+                            routeToggle.checked = Qt.binding(() => row.isProtected)
+                            page.toggleRequested(row.modelData.id, required)
+                        }
+                    }
 
+                    Kirigami.Icon {
+                        source: row.modelData.icon
+                        Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                        Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                    }
+
+                    PlasmaComponents.Label {
+                        text: row.modelData.name
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
                 }
                 PlasmaComponents.ComboBox {
                     Layout.fillWidth: true
@@ -127,7 +133,11 @@ ColumnLayout {
                     textRole: "name"
                     currentIndex: Math.max(0, page.locations.findIndex(location => location.id === (page.regions[row.modelData.id] || "host")))
                     Accessible.name: "VPN location for " + row.modelData.name
-                    onActivated: index => page.regionRequested(row.modelData.id, page.locations[index].id)
+                    onActivated: index => {
+                        const location = page.locations[index]
+                        if (location)
+                            page.regionRequested(row.modelData.id, location.id)
+                    }
                 }
             }
         }
@@ -145,7 +155,7 @@ ColumnLayout {
         Layout.fillWidth: true
         text: page.errorMessage || (page.excludedMode
             ? "Excluded apps use the direct connection even when the system kill switch is on."
-            : "Native and Flatpak apps. Running apps prompt to close and reopen with the new route.")
+            : "Native and Flatpak apps. Close a running app before changing its route.")
         wrapMode: Text.Wrap
     }
 }

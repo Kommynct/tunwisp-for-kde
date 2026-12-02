@@ -1,8 +1,0 @@
-[Unit]
-Description=Check PIA tunnel every ten seconds
-[Timer]
-OnBootSec=10s
-OnUnitInactiveSec=10s
-AccuracySec=1s
-[Install]
-WantedBy=timers.target

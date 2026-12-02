@@ -1,10 +1,10 @@
 {
     "KPlugin": {
         "Id": "local.pia.wireguard.routing",
-        "Name": "KDE Wireguard applet",
-        "Description": "Connect this desktop to Private Internet Access",
+        "Name": "Tunwisp for KDE",
+        "Description": "Manage Tunwisp VPN and app routing from Plasma",
         "Icon": "network-vpn",
-        "Version": "2.1.0",
+        "Version": "3.0.0",
         "License": "MIT",
         "Category": "System Information"
     },
