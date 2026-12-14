@@ -15,6 +15,8 @@ If you used the KDE WireGuard Applet's separate VPN backend, follow its migratio
 
 Close a running app before changing its route in Plasma. For a VPN-only app, select **Follow system VPN**, **Optimal**, or a specific VPN location.
 
+For a native app that starts another native app, use a Tunwisp core with `services.tunwisp.managedNativeChildren` support and configure the executable mapping in NixOS. Set each app’s route separately in Plasma and restart the parent. The core applies the child’s saved route to the configured command and executable paths.
+
 Run `tunwisp logs` for a compact incident report. Pass the incident ID from the applet to find that incident directly. The applet calls `tunwisp api 1` and sends credentials over standard input.
 
 Forked from the [KDE WireGuard Applet](https://github.com/minkytown/KDE-Wireguard-applet).
